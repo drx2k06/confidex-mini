@@ -1,16 +1,23 @@
 """
 Database engine + session management.
 
-Defaults to a local SQLite file so the prototype runs with zero external
-services. Set DATABASE_URL (e.g. postgresql+psycopg2://user:pass@db:5432/confidex)
-to point at PostgreSQL instead -- no code changes required, SQLAlchemy
-handles both dialects.
+Defaults to a local SQLite file for zero-setup development.
+Set DATABASE_URL (e.g. postgresql+psycopg2://user:pass@host:5432/confidex)
+for production PostgreSQL with connection pooling.
 """
 import os
-from sqlalchemy import create_engine
+from dotenv import load_dotenv
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./confidex.db")
+load_dotenv()
+
+_raw_db_url = os.getenv("DATABASE_URL", "sqlite:///./confidex.db").strip()
+# Render / Heroku may provide postgres:// which SQLAlchemy 2.0 rejects
+if _raw_db_url.startswith("postgres://"):
+    DATABASE_URL = _raw_db_url.replace("postgres://", "postgresql://", 1)
+else:
+    DATABASE_URL = _raw_db_url
 
 # Dialect-specific connection arguments & pooling
 if DATABASE_URL.startswith("sqlite"):
@@ -47,3 +54,13 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def check_db_connection() -> bool:
+    """Verify database connectivity with a lightweight ping query."""
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return True
+    except Exception:
+        return False

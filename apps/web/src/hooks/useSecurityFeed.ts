@@ -47,8 +47,12 @@ export function useSecurityFeed(onMessage: (msg: FeedMessage) => void) {
         return;
       }
 
-      // Append auth token query parameter
-      const url = new URL(WS_BASE);
+      // Resolve relative or absolute WebSocket URL and append auth token query parameter
+      const resolvedBase =
+        WS_BASE.startsWith('ws://') || WS_BASE.startsWith('wss://')
+          ? WS_BASE
+          : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}${WS_BASE.startsWith('/') ? '' : '/'}${WS_BASE}`;
+      const url = new URL(resolvedBase);
       url.searchParams.set('token', token);
 
       try {
@@ -123,9 +127,9 @@ export function useSecurityFeed(onMessage: (msg: FeedMessage) => void) {
 
     connect();
 
-    // Reconnect when browser comes back online
+    // Reconnect when browser comes back online without duplicating active sockets
     const handleOnline = () => {
-      if (!connected && !cancelled) {
+      if (!cancelled && (!ws || ws.readyState === WebSocket.CLOSED)) {
         connect();
       }
     };

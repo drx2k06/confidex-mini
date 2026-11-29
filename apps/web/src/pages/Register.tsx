@@ -3,6 +3,8 @@ import { useNavigate, Link } from 'react-router-dom';
 import { Shield, Lock, Mail, User, Building, ArrowRight, AlertCircle, ArrowLeft } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 
+const SHOW_DEMO_PROFILES = import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE !== 'false';
+
 export function RegisterPage() {
   const navigate = useNavigate();
   const { register } = useAuth();
@@ -116,9 +118,11 @@ export function RegisterPage() {
                 style={{ borderColor: '#1E293B' }}
               >
                 <option value="SECURITY_ANALYST">Security Analyst</option>
-                <option value="ADMIN">Administrator</option>
                 <option value="VIEWER">Auditor / Viewer</option>
               </select>
+              <p className="text-[10px] text-slate-500 mt-1">
+                Administrator accounts must be provisioned by an existing Administrator.
+              </p>
             </div>
 
             <div>
@@ -128,9 +132,10 @@ export function RegisterPage() {
                 <input
                   type="password"
                   required
+                  minLength={8}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Min 6 characters"
+                  placeholder="Minimum 8 characters"
                   className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border bg-slate-900/80 text-white placeholder-slate-500 focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400 outline-none"
                   style={{ borderColor: '#1E293B' }}
                 />
@@ -158,12 +163,16 @@ export function ForgotPasswordPage() {
         <Shield className="w-10 h-10 text-cyan-400 mx-auto mb-3" />
         <h2 className="text-base font-bold text-white mb-2">Password Recovery</h2>
         <p className="text-xs text-slate-400 leading-relaxed mb-6">
-          In this academic SOC environment, please sign in with one of the pre-configured 1-click accounts on the login page, or reset by contacting your internal security administrator.
+          {SHOW_DEMO_PROFILES
+            ? 'In local development / academic mode, use one of the seeded demo accounts below or contact your security administrator.'
+            : 'Self-service password resets are disabled for SOC security compliance. Contact your CONFIDEX Security Administrator to reset credentials or rotate access keys.'}
         </p>
-        <div className="p-3 rounded-lg bg-slate-900/80 border border-slate-800 text-xs text-slate-300 text-left font-mono-data mb-6">
-          Default Admin: admin@confidex.soc / Admin@123<br />
-          Default Analyst: analyst@confidex.soc / Analyst@123
-        </div>
+        {SHOW_DEMO_PROFILES && (
+          <div className="p-3 rounded-lg bg-slate-900/80 border border-slate-800 text-xs text-slate-300 text-left font-mono-data mb-6">
+            Default Admin: admin@confidex.soc / Admin@123<br />
+            Default Analyst: analyst@confidex.soc / Analyst@123
+          </div>
+        )}
         <Link
           to="/login"
           className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-cyan-500 text-slate-950 hover:brightness-110"

@@ -1,208 +1,196 @@
-# CONFIDEX — Production Deployment & DevSecOps Guide
+# CONFIDEX — Production Deployment & Release Validation Guide
 
-## 1. System Architecture Overview
-
-CONFIDEX is architected as a decoupled, micro-tier Security Operations Center (SOC) platform:
-
-```
-[ Web Browser Client ]
-        |
-        +--- HTTPS (REST API) ----------------> [ FastAPI Backend ]
-        |                                             |
-        +--- WSS (Persistent Real-Time Stream) ------> |
-                                                      +---> [ PostgreSQL DB (Pool / Alembic) ]
-                                                      +---> [ Policy & 7-Factor Risk Engines ]
-                                                      +---> [ SOC Audit Log & Incident Bus ]
-```
-
-### Hosting Strategy Matrix
-
-| Tier | Component | Recommended Host | Architectural Rationale |
-| :--- | :--- | :--- | :--- |
-| **Frontend** | React Vite SPA | **Vercel** / Cloudflare Pages | Instant global CDN distribution, edge caching, atomic deployments, SPA rewrite fallback via `vercel.json`. |
-| **Backend** | FastAPI Engine | **Render** / **Railway** / **Fly.io** / **Docker** | **Critical:** WebSockets require persistent, stateful TCP connections. Serverless functions (AWS Lambda, Vercel Serverless) terminate after seconds and are incompatible with continuous SOC telemetry feeds. |
-| **Database** | PostgreSQL 16 | **Neon** / **Supabase** / **Render Postgres** | ACID compliance, connection pooling (`pool_pre_ping=True`, `pool_size=10`), schema migrations via Alembic. |
+> **Academic Prototype Boundary Notice:** CONFIDEX executes genuine backend risk scoring, policy evaluation, incident management, audit logging, and WebSocket event streaming. Endpoint actions such as `BLOCK_SIMULATION` represent **simulated DLP policy enforcement**, not kernel-level OS filesystem blocking.
 
 ---
 
-## 2. Environment Configuration
+## 1. System Architecture & Hosting Matrix
 
-### A. Backend Variables (`apps/api/.env`)
+CONFIDEX uses a decoupled architecture engineered to preserve persistent bidirectional WebSocket telemetry:
 
-```ini
-APP_NAME=CONFIDEX
-APP_VERSION=1.0.0
-ENVIRONMENT=production
-LOG_LEVEL=INFO
-
-# Database Configuration (PostgreSQL in production, SQLite in local dev)
-DATABASE_URL=postgresql+psycopg2://confidex_user:strong_db_password@postgres-host:5432/confidex_db
-DB_POOL_SIZE=10
-DB_MAX_OVERFLOW=20
-DB_POOL_TIMEOUT=30
-DB_POOL_RECYCLE=1800
-
-# Authentication & Cryptography (Generate with: python -c "import secrets; print(secrets.token_hex(32))")
-JWT_SECRET=b63c7e0c4a4e1d7f3e8f8021c97a229a1d478cf338dfa25b1f3c30668615b3a4
-ACCESS_TOKEN_EXPIRE_MINUTES=1440
-
-# Security & CORS (Comma-separated exact origins)
-CORS_ORIGINS=https://confidex.vercel.app,http://localhost:5173
-RATE_LIMIT_LOGIN_MAX=20
+```
+[ Browser Client (HTTPS / WSS) ]
+       │
+       ├── Static SPA + Assets ──────────────────► [ Vercel Edge CDN ] (apps/web + vercel.json)
+       │
+       ├── REST API (HTTPS) ─────────────────────► [ Persistent FastAPI Service ] (Render / Railway / Docker)
+       │                                                  │
+       └── Live Feed (WSS /ws/security-events) ──────────►├── PostgreSQL 16 (Pooled + Alembic)
+                                                          ├── Policy & 7-Factor Risk Engines
+                                                          └── JWT + RBAC + Audit Middleware
 ```
 
-### B. Frontend Variables (`apps/web/.env`)
-
-```ini
-# Production REST API
-VITE_API_BASE=https://confidex-api.onrender.com/api
-
-# Production Real-Time WebSocket Feed
-VITE_WS_BASE=wss://confidex-api.onrender.com/ws/security-events
-```
+| Layer | Component | Hosting Target | Configuration File | Rationale |
+| :--- | :--- | :--- | :--- | :--- |
+| **Frontend** | React 19 + Vite SPA | **Vercel** | [`apps/web/vercel.json`](apps/web/vercel.json) | Global CDN, SPA history rewrites to `/index.html`, HTTP security headers. |
+| **Backend** | FastAPI + Uvicorn + WS | **Render** / Railway / Docker | [`render.yaml`](render.yaml) / [`docker/api.Dockerfile`](docker/api.Dockerfile) | WebSocket `/ws/security-events` requires a long-lived stateful process (serverless functions terminate TCP sockets). |
+| **Database** | PostgreSQL 16 | Managed PostgreSQL (Render / Neon / RDS) | [`apps/api/alembic`](apps/api/alembic) | ACID persistence, SQLAlchemy connection pooling (`pool_pre_ping=True`), schema versioning via Alembic. |
 
 ---
 
-## 3. Step-by-Step Deployment Workflows
+## 2. Authoritative Environment Variable Reference
 
-### Option 1: Vercel Frontend + Render Backend (Recommended Production Setup)
+### A. Backend Variables (`apps/api`)
 
-#### Step 1: Deploy Backend on Render / Railway
-1. Create a **Web Service** pointing to your repository.
-2. Set Root Directory: `apps/api`.
-3. Select Environment: `Python 3.12`.
-4. Build Command:
-   ```bash
-   pip install --no-cache-dir -r requirements.txt
-   ```
-5. Start Command:
-   ```bash
-   python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port $PORT
-   ```
-6. Attach a **PostgreSQL** instance and set the `DATABASE_URL` environment variable.
-7. Configure `JWT_SECRET` and set `CORS_ORIGINS` to include your Vercel URL.
-8. Verify deployment via:
-   ```bash
-   curl -s https://<your-render-url>/api/health
-   # Response: {"status":"ok","service":"confidex-api"}
-   ```
+Every variable below is verified directly against `apps/api/app/` source code. See [`apps/api/.env.example`](apps/api/.env.example).
 
-#### Step 2: Deploy Frontend on Vercel
-1. In Vercel, click **New Project** and import the repository.
-2. In Project Settings:
-   - **Root Directory:** Click Edit and select `apps/web`.
-   - **Framework Preset:** `Vite`.
-   - **Build Command:** `npm run build`.
-   - **Output Directory:** `dist`.
-3. Add Environment Variables:
-   - `VITE_API_BASE`: `https://<your-render-url>/api`
-   - `VITE_WS_BASE`: `wss://<your-render-url>/ws/security-events`
-4. Deploy. The bundled `apps/web/vercel.json` automatically enforces:
-   - Single Page App (SPA) fallback routing so URLs like `/incidents/INC-8492` or `/policies` load directly without 404 errors.
-   - Production security headers: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-XSS-Protection: 1; mode=block`, `Referrer-Policy: strict-origin-when-cross-origin`.
+| Variable | Required in Prod | Default (Dev) | Verified Source Reference | Purpose |
+| :--- | :---: | :--- | :--- | :--- |
+| `ENVIRONMENT` | **Yes** (`production`) | `development` | `app/core/security.py`, `app/seed.py` | Activates startup secret/CORS checks and **blocks all demo accounts & demo seeding**. |
+| `DATABASE_URL` | **Yes** (PostgreSQL) | `sqlite:///./confidex.db` | `app/core/database.py`, `alembic/env.py` | Connection string. Automatically normalizes `postgres://` to `postgresql://`. |
+| `JWT_SECRET` | **Yes** (>= 32 chars) | Dev key (rejected in prod) | `app/core/security.py` | HS256 signing key. Startup aborts in production if unset, < 32 chars, or default/placeholder. |
+| `CORS_ORIGINS` | **Yes** (no `*`) | `http://localhost:5173,...` | `app/main.py` | Comma-separated exact HTTPS origins (e.g., `https://<your-vercel-domain>`). Trailing `/` stripped automatically. |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Optional | `1440` (24h) | `app/core/security.py` | JWT lifetime in minutes. |
+| `DB_POOL_SIZE` | Optional | `10` | `app/core/database.py` | Persistent PostgreSQL pool size. |
+| `DB_MAX_OVERFLOW` | Optional | `20` | `app/core/database.py` | Overflow connections above `DB_POOL_SIZE`. |
+| `DB_POOL_TIMEOUT` | Optional | `30` | `app/core/database.py` | Seconds to wait before pool timeout. |
+| `DB_POOL_RECYCLE` | Optional | `1800` | `app/core/database.py` | Recycle interval (seconds) for idle DB connections. |
+| `RATE_LIMIT_LOGIN_MAX` | Optional | `20` | `app/main.py` | Max `/api/auth/login` attempts per 60s window per client IP. |
+| `LOG_LEVEL` | Optional | `INFO` | `app/main.py` | Server logging verbosity. |
+| `APP_NAME` | Optional | `CONFIDEX API` | `app/main.py` | FastAPI OpenAPI title. |
+| `APP_VERSION` | Optional | `1.0.0` | `app/main.py` | FastAPI API version string. |
+| `BOOTSTRAP_ADMIN_EMAIL` | First-boot only | *(unset)* | `app/seed.py` | Non-demo Admin email created by `python -m app.seed --production-bootstrap`. |
+| `BOOTSTRAP_ADMIN_PASSWORD` | First-boot only | *(unset)* | `app/seed.py` | Strong Admin password (>= 12 chars, non-demo) for initial bootstrap. |
+| `AGENT_INGEST_KEY` | Optional | *(unset)* | `app/core/security.py` | Optional `X-Agent-Key` secret for headless telemetry posting to `POST /api/events`. |
+
+### B. Frontend Variables (`apps/web`)
+
+Canonical variable names verified in [`apps/web/src/lib/api.ts`](apps/web/src/lib/api.ts):
+- **`VITE_API_BASE`** *(Canonical)* — **Use this exact name.** Note: `VITE_API_BASE_URL` is **not** read by the frontend and must not be used.
+- **`VITE_WS_BASE`** *(Canonical)* — **Use this exact name.**
+
+| Variable | Required in Prod | Default (Local Dev) | Production Format |
+| :--- | :---: | :--- | :--- |
+| `VITE_API_BASE` | **Yes** | `http://localhost:8000/api` | `https://<your-backend-domain>/api` |
+| `VITE_WS_BASE` | **Yes** | `ws://localhost:8000/ws/security-events` | `wss://<your-backend-domain>/ws/security-events` |
+| `VITE_DEMO_MODE` | No (dev-only) | Enabled only when `import.meta.env.DEV` | Automatically stripped from production builds (`dist/`) at compile time. |
 
 ---
 
-### Option 2: Full Docker Compose Deployment (Self-Hosted / On-Premise)
+## 3. Vercel Frontend Deployment (`apps/web`)
 
-Run the entire platform including PostgreSQL, API, and Nginx-powered SPA with a single command:
+[`apps/web/vercel.json`](apps/web/vercel.json) is pre-configured with Vite detection, SPA fallback rewrites, and HTTP security headers:
+
+- **Framework Preset:** `Vite`
+- **Root Directory:** `apps/web`
+- **Build Command:** `npm run build`
+- **Output Directory:** `dist`
+- **Environment Variables (Vercel Project Settings):**
+  - `VITE_API_BASE` = `https://<your-backend-domain>/api`
+  - `VITE_WS_BASE` = `wss://<your-backend-domain>/ws/security-events`
+
+**SPA Routing & Security Headers Verification:**
+- Direct visits or browser refreshes on client routes (`/dashboard`, `/incidents/<id>`, `/policies`, `/simulation`) rewrite cleanly to `/index.html`, while static files under `/assets/*` are served directly from the filesystem.
+- Vercel responses enforce `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-XSS-Protection: 1; mode=block`, and `Referrer-Policy: strict-origin-when-cross-origin`.
+
+---
+
+## 4. Backend Hosting & PostgreSQL Deployment
+
+### Option A: Render Blueprint (`render.yaml`)
+
+1. Connect the GitHub repository in Render (**New -> Blueprint**), targeting [`render.yaml`](render.yaml).
+2. Configure the promptable environment variable:
+   - `CORS_ORIGINS`: `https://<your-vercel-domain>`
+3. Render automatically provisions:
+   - Managed PostgreSQL database (`confidex-db`) wired into `DATABASE_URL`
+   - Cryptographically generated `JWT_SECRET`
+   - `ENVIRONMENT=production`
+   - Start sequence:
+     ```bash
+     python -m alembic upgrade head && \
+     python -m app.seed --production-bootstrap && \
+     uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+     ```
+4. Once live, optionally provision your initial production administrator by setting `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (>= 12 chars), and `BOOTSTRAP_ADMIN_NAME` temporarily in Render env vars and restarting once (remove password env var afterward if desired).
+
+### Option B: Docker Compose (Self-Hosted Preview / Local Container Stack)
 
 ```bash
 docker-compose up -d --build
 ```
-
-Services initialized:
-- **`db`**: PostgreSQL 16 Alpine on port `5432`.
-- **`api`**: FastAPI Backend on port `8000`.
-- **`web`**: Nginx SPA Reverse Proxy on port `8080`.
-
-Access the platform at: `http://localhost:8080`
-
-Default Initial Credentials:
-- **Administrator:** `admin@confidex.soc` / `Admin@123`
-- **Security Analyst:** `analyst@confidex.soc` / `Analyst@123`
-- **Viewer:** `viewer@confidex.soc` / `Viewer@123`
+- Local compose sets `ENVIRONMENT=development` on `api` so zero-setup local container testing works immediately.
+- For hardened production container deployments using [`docker/api.Dockerfile`](docker/api.Dockerfile), set `ENVIRONMENT=production`, supply a strong `JWT_SECRET`, point `DATABASE_URL` at managed PostgreSQL, and restrict `CORS_ORIGINS` to your exact HTTPS origin.
 
 ---
 
-## 4. Database Migrations (Alembic)
+## 5. Production Authentication & Demo Credential Lockout
 
-CONFIDEX includes pre-configured Alembic schema versioning in `apps/api/alembic`.
+When `ENVIRONMENT=production`:
+1. **Startup Fail-Fast (`validate_production_security`):** FastAPI refuses to boot if `JWT_SECRET` is missing, shorter than 32 characters, or matches default development/placeholder strings, or if `CORS_ORIGINS` is empty or contains wildcard `*`.
+2. **Demo Accounts Blocked:** Pre-seeded academic accounts (`admin@confidex.soc`, `analyst@confidex.soc`, `viewer@confidex.soc`) and default demo passwords (`Admin@123`, `Analyst@123`, `Viewer@123`, `Employee@123`) are rejected with **HTTP `403 Forbidden`** on `/api/auth/login` and `/api/auth/register`, and rejected on token/WebSocket validation.
+3. **Demo Seeding Refused:** Executing `python -m app.seed` raises a `RuntimeError` in production; only `python -m app.seed --production-bootstrap` runs safely.
+4. **Frontend Bundle Stripping:** Vite/Rollup dead-code eliminates 1-click demo autofill buttons and hardcoded credentials from the compiled production bundle (`npm run build`).
+5. **Admin Registration Locked:** Public `/api/auth/register` rejects `role="ADMIN"` requests with HTTP `403`.
 
-### Run Migrations to Latest Schema:
+---
+
+## 6. Production Smoke-Test Instructions
+
+After deploying both tiers, verify release health using exact target URLs:
+
 ```bash
-cd apps/api
-python -m alembic upgrade head
-```
+# Replace placeholders with your actual deployed domains
+API_URL="https://<your-backend-domain>"
+WS_URL="wss://<your-backend-domain>/ws/security-events"
+WEB_ORIGIN="https://<your-vercel-domain>"
 
-### Create a New Migration After Schema Changes:
-```bash
-cd apps/api
-python -m alembic revision --autogenerate -m "describe_schema_change"
-```
+# 1. Health & Database Readiness
+curl -fsS "$API_URL/api/health"
+# Expected: {"status":"ok","service":"confidex-api"}
 
-### Seed or Reset Telemetry Assets:
-```bash
-cd apps/api
-python -m app.seed
+curl -fsS "$API_URL/api/health/ready"
+# Expected: {"status":"ready","database":"connected"}
+
+# 2. CORS Preflight Verification
+curl -i -s -X OPTIONS "$API_URL/api/auth/login" \
+  -H "Origin: $WEB_ORIGIN" \
+  -H "Access-Control-Request-Method: POST" \
+  -H "Access-Control-Request-Headers: Authorization,Content-Type" | grep -i "access-control-allow-origin"
+# Expected: access-control-allow-origin: https://<your-vercel-domain>
+
+# 3. Demo Credential Lockout Verification (must return HTTP 403)
+curl -i -s -X POST "$API_URL/api/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"admin@confidex.soc","password":"Admin@123"}' | head -n 1
+# Expected: HTTP/1.1 403 Forbidden (or HTTP/2 403)
+
+# 4. Production Admin Login + Token Acquisition
+TOKEN=$(curl -fsS -X POST "$API_URL/api/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"<your-prod-admin-email>","password":"<your-prod-admin-password>"}' \
+  | python -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+
+# 5. Authenticated WebSocket Connectivity Verification
+python -c "
+from websockets.sync.client import connect
+# Unauthenticated must fail:
+try:
+    with connect('$WS_URL') as ws: ws.recv()
+    raise AssertionError('Unauthenticated WS should not connect')
+except Exception:
+    print('Unauthenticated WS rejected OK')
+
+# Authenticated must echo pong:
+with connect('$WS_URL?token=$TOKEN') as ws:
+    ws.send('ping')
+    assert ws.recv() == 'pong'
+    print('Authenticated WSS OK')
+"
+
+# 6. Vercel SPA Deep-Link Routing Check
+curl -s -o /dev/null -w "%{http_code}\n" "$WEB_ORIGIN/incidents"
+# Expected: 200
 ```
 
 ---
 
-## 5. Security & Access Control Hardening
+## 7. Pre-Release Deployment Checklist
 
-### Role-Based Access Control (RBAC) Matrix
-
-| Operation | ADMIN | SECURITY_ANALYST | VIEWER |
-| :--- | :---: | :---: | :---: |
-| View SOC Dashboard & Metrics | ✅ | ✅ | ✅ |
-| View Live Monitoring Feed | ✅ | ✅ | ✅ |
-| View Incident Queue & Details | ✅ | ✅ | ✅ |
-| View Policies, Assets, Analytics | ✅ | ✅ | ✅ |
-| Export CSV Security Reports | ✅ | ✅ | ✅ |
-| Transition Incident Lifecycle | ✅ | ✅ | ❌ |
-| Append Analyst Journal Notes | ✅ | ✅ | ❌ |
-| Update Device Trust Status | ✅ | ✅ | ❌ |
-| Run Simulation Scenarios | ✅ | ✅ | ❌ |
-| Create, Edit, Delete DLP Policies | ✅ | ❌ | ❌ |
-| Provision User Accounts & Roles | ✅ | ❌ | ❌ |
-| View Append-Only Audit Trail | ✅ | ✅ | ❌ |
-
-### API Security Defenses Implemented
-1. **Password Hashing:** PBKDF2-HMAC-SHA256 with 100,000 rounds and unique 16-byte random salt per user.
-2. **JWT Token Authentication:** Cryptographically signed HS256 tokens with configurable expiration (default 24 hours).
-3. **WebSocket Gatekeeper:** Real-time stream rejects unauthenticated connections with WebSocket code `1008` (Policy Violation).
-4. **Brute-Force Rate Limiting:** Sliding-window rate limiter on `/api/auth/login` (default max 20 attempts per 60s per client IP).
-5. **Strict CORS Whitelist:** Configurable allowed origins; rejects cross-origin credentials from unlisted origins.
-6. **Information Disclosure Prevention:** Generic internal server error messages without leaking stack traces or database errors.
-7. **Strict Input Validation:** Pydantic V2 schemas enforcing boundaries, email validation, and string sanitization.
-
----
-
-## 6. Verification and Health Checks
-
-### Run Automated Backend Test Suite:
-```bash
-cd apps/api
-python -m pytest tests -v
-```
-*Expected Result:* 22/22 tests passing covering Policy Engine, 7-Factor Risk Engine, Auth, RBAC permissions, WebSocket Gatekeeper, and Security Headers.
-
-### Run Frontend Production Build:
-```bash
-cd apps/web
-npm run build
-```
-*Expected Result:* Clean compilation of TypeScript and Vite bundle into `apps/web/dist/`.
-
-### Health Check Endpoint:
-```bash
-GET /api/health
-```
-Returns HTTP 200:
-```json
-{
-  "status": "ok",
-  "service": "confidex-api"
-}
-```
+- [ ] Merge reviewed changes to `main` (never force-push).
+- [ ] Provision managed PostgreSQL database and obtain `DATABASE_URL`.
+- [ ] Deploy backend (`apps/api`) on persistent host (`render.yaml` or Docker) with `ENVIRONMENT=production` and generated >= 32-char `JWT_SECRET`.
+- [ ] Run Alembic schema migration (`python -m alembic upgrade head`) and bootstrap non-demo policies/admin (`python -m app.seed --production-bootstrap`).
+- [ ] Deploy frontend (`apps/web`) on Vercel with `VITE_API_BASE` and `VITE_WS_BASE` pointing to the live HTTPS/WSS backend.
+- [ ] Set backend `CORS_ORIGINS` to the exact Vercel frontend origin URL (no trailing slash, no wildcard `*`), then trigger backend restart/reload.
+- [ ] Run all 6 smoke tests above against live endpoints and verify Live Monitoring displays `Connected` status in browser DevTools.

@@ -1,6 +1,6 @@
 from typing import Optional, Any, Dict, List
 from datetime import datetime
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 VALID_ROLES = {"ADMIN", "SECURITY_ANALYST", "VIEWER"}

@@ -15,8 +15,8 @@ from app.models import models  # noqa: F401
 
 config = context.config
 
-# Dynamically set sqlalchemy.url from app config / env
-config.set_main_option("sqlalchemy.url", DATABASE_URL)
+# Dynamically set sqlalchemy.url from app config / env (escape % for configparser)
+config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

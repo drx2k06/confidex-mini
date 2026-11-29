@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Shield, Lock, Mail, ArrowRight, AlertCircle, KeyRound, CheckCircle2 } from 'lucide-react';
+import { Shield, Lock, Mail, ArrowRight, AlertCircle } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+
+const SHOW_DEMO_PROFILES = import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE !== 'false';
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -121,33 +123,35 @@ export function LoginPage() {
             </button>
           </form>
 
-          {/* 1-Click Demo Credentials */}
-          <div className="mt-6 pt-5 border-t" style={{ borderColor: '#1E293B' }}>
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] uppercase tracking-wider font-mono-data text-slate-400">
-                1-Click Demo Profiles
-              </span>
-              <span className="text-[10px] text-cyan-400 font-mono-data">ACADEMIC MODE</span>
+          {/* 1-Click Demo Credentials (Development Only — tree-shaken in production builds) */}
+          {SHOW_DEMO_PROFILES && (
+            <div className="mt-6 pt-5 border-t" style={{ borderColor: '#1E293B' }}>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] uppercase tracking-wider font-mono-data text-slate-400">
+                  1-Click Demo Profiles
+                </span>
+                <span className="text-[10px] text-cyan-400 font-mono-data">DEV / ACADEMIC MODE</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs font-mono-data">
+                <button
+                  type="button"
+                  onClick={() => fillCredentials('admin@confidex.soc', 'Admin@123')}
+                  className="p-2 rounded border text-left bg-slate-900/60 hover:bg-slate-800/80 border-slate-800 text-slate-300 hover:text-cyan-400 transition-colors"
+                >
+                  <div className="font-semibold text-[11px] text-white">Administrator</div>
+                  <div className="text-[10px] text-slate-500">admin@confidex.soc</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fillCredentials('analyst@confidex.soc', 'Analyst@123')}
+                  className="p-2 rounded border text-left bg-slate-900/60 hover:bg-slate-800/80 border-slate-800 text-slate-300 hover:text-cyan-400 transition-colors"
+                >
+                  <div className="font-semibold text-[11px] text-white">SOC Analyst</div>
+                  <div className="text-[10px] text-slate-500">analyst@confidex.soc</div>
+                </button>
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-2 text-xs font-mono-data">
-              <button
-                type="button"
-                onClick={() => fillCredentials('admin@confidex.soc', 'Admin@123')}
-                className="p-2 rounded border text-left bg-slate-900/60 hover:bg-slate-800/80 border-slate-800 text-slate-300 hover:text-cyan-400 transition-colors"
-              >
-                <div className="font-semibold text-[11px] text-white">Administrator</div>
-                <div className="text-[10px] text-slate-500">admin@confidex.soc</div>
-              </button>
-              <button
-                type="button"
-                onClick={() => fillCredentials('analyst@confidex.soc', 'Analyst@123')}
-                className="p-2 rounded border text-left bg-slate-900/60 hover:bg-slate-800/80 border-slate-800 text-slate-300 hover:text-cyan-400 transition-colors"
-              >
-                <div className="font-semibold text-[11px] text-white">SOC Analyst</div>
-                <div className="text-[10px] text-slate-500">analyst@confidex.soc</div>
-              </button>
-            </div>
-          </div>
+          )}
         </div>
 
         {/* Footer info */}

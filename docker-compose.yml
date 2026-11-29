@@ -27,6 +27,7 @@ services:
       db:
         condition: service_healthy
     environment:
+      ENVIRONMENT: development
       DATABASE_URL: postgresql+psycopg2://confidex:confidex@db:5432/confidex
       CORS_ORIGINS: http://localhost:5173,http://localhost:3000,http://localhost:8080
     ports:

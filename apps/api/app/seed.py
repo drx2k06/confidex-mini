@@ -5,10 +5,16 @@ and baseline demonstration events.
 
 Run with:  python -m app.seed
 """
+import os
 import sys
 from datetime import datetime, timezone, timedelta
 from app.core.database import Base, engine, SessionLocal
-from app.core.security import hash_password
+from app.core.security import (
+    hash_password,
+    is_production,
+    is_demo_account,
+    is_demo_password,
+)
 from app.models import models
 from app.services.pipeline import run_pipeline
 from app.services import simulation as sim
@@ -18,7 +24,92 @@ def now_utc():
     return datetime.now(timezone.utc)
 
 
+DEFAULT_POLICIES_SPEC = [
+    ("Public Data - Unrestricted Internal Sharing", "Allows low-risk public collateral to circulate freely.", "PUBLIC", None, None, None, None, "ALLOW", "LOW"),
+    ("Internal Operational Documents - Approved Corporate Network", "Permits internal documents strictly within corporate network boundaries.", "INTERNAL", "NETWORK", "APPROVED", "APPROVED", None, "ALLOW", "LOW"),
+    ("Confidential Data - Unknown USB Media Warning", "Raises an alert when confidential files are transferred to unverified USB drives.", "CONFIDENTIAL", "USB", "UNKNOWN", None, None, "ALERT", "HIGH"),
+    ("Highly Confidential Data - Unknown USB Egress Escalation", "Immediate incident escalation upon unauthorized USB attachment with high-value assets.", "HIGHLY_CONFIDENTIAL", "USB", "UNKNOWN", None, None, "ALERT", "CRITICAL"),
+    ("Confidential Data - Personal Cloud Storage Exfiltration Rule", "Detects uploads of protected datasets to unauthorized cloud storage providers.", "CONFIDENTIAL", "CLOUD", "UNKNOWN", None, None, "ALERT", "HIGH"),
+    ("Bulk Exfiltration Shield (>20 Files)", "Flags mass data movement exceeding authorized batch volume thresholds.", None, None, None, None, 20, "ESCALATE", "CRITICAL"),
+    ("Untrusted Device Access Prevention", "Alerts when unmanaged or non-compliant machines attempt egress operations.", None, None, None, "UNKNOWN", None, "ALERT", "HIGH"),
+]
+
+
+def seed_default_policies(db) -> int:
+    """Seed baseline DLP policy rules idempotently without creating demo credentials."""
+    if db.query(models.Policy).count() > 0:
+        return 0
+    for name, desc, cls, dtype, dtrust, devtrust, maxvol, action, sev in DEFAULT_POLICIES_SPEC:
+        db.add(models.Policy(
+            name=name,
+            description=desc,
+            file_classification=cls,
+            destination_type=dtype,
+            destination_trust=dtrust,
+            device_trust_required=devtrust,
+            max_volume_files=maxvol,
+            action=action,
+            severity=sev,
+            enabled=True,
+            created_at=now_utc(),
+            updated_at=now_utc(),
+        ))
+    db.commit()
+    return len(DEFAULT_POLICIES_SPEC)
+
+
+def bootstrap_production():
+    """
+    Safe production initializer:
+    - Never creates demo accounts or weak demo passwords.
+    - Seeds baseline DLP policies if table is empty.
+    - Optionally creates initial production ADMIN from BOOTSTRAP_ADMIN_EMAIL & BOOTSTRAP_ADMIN_PASSWORD.
+    """
+    Base.metadata.create_all(bind=engine)
+    db = SessionLocal()
+    try:
+        policies_added = seed_default_policies(db)
+        admin_email = os.getenv("BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
+        admin_password = os.getenv("BOOTSTRAP_ADMIN_PASSWORD", "")
+        admin_name = os.getenv("BOOTSTRAP_ADMIN_NAME", "Security Administrator").strip()
+
+        if admin_email and admin_password:
+            if is_demo_account(admin_email) or is_demo_password(admin_password):
+                raise RuntimeError("Refusing production bootstrap with demonstration email or password.")
+            if len(admin_password) < 12:
+                raise RuntimeError("BOOTSTRAP_ADMIN_PASSWORD must be at least 12 characters in production.")
+
+            existing = db.query(models.User).filter(models.User.email == admin_email).first()
+            if not existing:
+                db.add(models.User(
+                    employee_id="SOC-PROD-001",
+                    name=admin_name,
+                    email=admin_email,
+                    password_hash=hash_password(admin_password),
+                    department="Security Operations",
+                    role="ADMIN",
+                    job_title="SOC Administrator",
+                    risk_level="LOW",
+                    status="ACTIVE",
+                    created_at=now_utc(),
+                ))
+                db.commit()
+                print(f"Production ADMIN provisioned for {admin_email} (policies initialized: {policies_added}).")
+            else:
+                print(f"Production ADMIN {admin_email} already exists (policies initialized: {policies_added}).")
+        else:
+            print(f"Production bootstrap complete (policies initialized: {policies_added}). No demo accounts created.")
+    finally:
+        db.close()
+
+
 def run(force: bool = False):
+    if is_production():
+        raise RuntimeError(
+            "Refusing to seed demonstration accounts and default passwords when ENVIRONMENT=production. "
+            "Use `python -m app.seed --production-bootstrap` instead."
+        )
+
     if force:
         Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
@@ -157,31 +248,7 @@ def run(force: bool = False):
     db.commit()
 
     # 6. Seed Configurable Security Policies
-    policies_spec = [
-        ("Public Data - Unrestricted Internal Sharing", "Allows low-risk public collateral to circulate freely.", "PUBLIC", None, None, None, None, "ALLOW", "LOW"),
-        ("Internal Operational Documents - Approved Corporate Network", "Permits internal documents strictly within corporate network boundaries.", "INTERNAL", "NETWORK", "APPROVED", "APPROVED", None, "ALLOW", "LOW"),
-        ("Confidential Data - Unknown USB Media Warning", "Raises an alert when confidential files are transferred to unverified USB drives.", "CONFIDENTIAL", "USB", "UNKNOWN", None, None, "ALERT", "HIGH"),
-        ("Highly Confidential Data - Unknown USB Egress Escalation", "Immediate incident escalation upon unauthorized USB attachment with high-value assets.", "HIGHLY_CONFIDENTIAL", "USB", "UNKNOWN", None, None, "ALERT", "CRITICAL"),
-        ("Confidential Data - Personal Cloud Storage Exfiltration Rule", "Detects uploads of protected datasets to unauthorized cloud storage providers.", "CONFIDENTIAL", "CLOUD", "UNKNOWN", None, None, "ALERT", "HIGH"),
-        ("Bulk Exfiltration Shield (>20 Files)", "Flags mass data movement exceeding authorized batch volume thresholds.", None, None, None, None, 20, "ESCALATE", "CRITICAL"),
-        ("Untrusted Device Access Prevention", "Alerts when unmanaged or non-compliant machines attempt egress operations.", None, None, None, "UNKNOWN", None, "ALERT", "HIGH"),
-    ]
-    for name, desc, cls, dtype, dtrust, devtrust, maxvol, action, sev in policies_spec:
-        db.add(models.Policy(
-            name=name,
-            description=desc,
-            file_classification=cls,
-            destination_type=dtype,
-            destination_trust=dtrust,
-            device_trust_required=devtrust,
-            max_volume_files=maxvol,
-            action=action,
-            severity=sev,
-            enabled=True,
-            created_at=now_utc(),
-            updated_at=now_utc(),
-        ))
-    db.commit()
+    seed_default_policies(db)
 
     # 7. Seed Initial Baseline Events & Incidents for Immediate SOC Readiness
     print("Executing baseline simulation pipeline for realistic SOC initialization...")
@@ -202,5 +269,8 @@ def run(force: bool = False):
 
 
 if __name__ == "__main__":
-    force_reset = "--force" in sys.argv
-    run(force=force_reset)
+    if "--production-bootstrap" in sys.argv:
+        bootstrap_production()
+    else:
+        force_reset = "--force" in sys.argv
+        run(force=force_reset)

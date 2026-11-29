@@ -17,6 +17,10 @@ from app.core.security import (
     get_current_user,
     require_role,
     validate_password_strength,
+    verify_event_ingestion_auth,
+    is_production,
+    is_demo_account,
+    is_demo_password,
 )
 from app.models import models
 from app.schemas import schemas
@@ -34,7 +38,23 @@ router = APIRouter()
 
 @router.post("/auth/login", response_model=schemas.AuthResponse)
 def login(payload: schemas.AuthLogin, db: Session = Depends(get_db)):
-    user = db.query(models.User).filter(models.User.email == payload.email.lower().strip()).first()
+    normalized_email = payload.email.lower().strip()
+    if is_production() and (is_demo_account(normalized_email) or is_demo_password(payload.password)):
+        log_action(
+            db,
+            actor_id="SECURITY_GATE",
+            actor_name="CONFIDEX Production Guard",
+            action="DEMO_LOGIN_BLOCKED",
+            resource_type="auth",
+            resource_id=normalized_email,
+            metadata={"email": normalized_email, "reason": "demo_credentials_blocked_in_production"},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demonstration credentials are disabled in production environments.",
+        )
+
+    user = db.query(models.User).filter(models.User.email == normalized_email).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -66,6 +86,13 @@ def login(payload: schemas.AuthLogin, db: Session = Depends(get_db)):
 @router.post("/auth/register", response_model=schemas.AuthResponse)
 def register(payload: schemas.AuthRegister, db: Session = Depends(get_db)):
     validate_password_strength(payload.password)
+    normalized_email = payload.email.lower().strip()
+
+    if is_production() and (is_demo_account(normalized_email) or is_demo_password(payload.password)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demonstration emails or default passwords cannot be registered in production.",
+        )
 
     # Restrict unauthenticated privilege escalation to ADMIN
     role_to_assign = (payload.role or "SECURITY_ANALYST").upper()
@@ -133,7 +160,11 @@ def logout(current_user: models.User = Depends(get_current_user), db: Session = 
 # ============================================================================
 
 @router.post("/events")
-async def create_event(payload: schemas.EventIn, db: Session = Depends(get_db)):
+async def create_event(
+    payload: schemas.EventIn,
+    _auth=Depends(verify_event_ingestion_auth),
+    db: Session = Depends(get_db),
+):
     user = db.query(models.User).filter(models.User.employee_id == payload.user_employee_id).first()
     device = db.query(models.Device).filter(models.Device.device_id == payload.device_id).first()
     if not user or not device:

@@ -301,6 +301,7 @@ class TestWebSocketAuthentication:
         token = admin_headers["Authorization"].split(" ")[1]
         with client.websocket_connect(f"/ws/security-events?token={token}") as ws:
             ws.send_text("ping")
+            assert ws.receive_text() == "pong"
 
 
 class TestSecurityHeaders:
@@ -311,3 +312,93 @@ class TestSecurityHeaders:
         assert r.headers.get("x-frame-options") == "DENY"
         assert "1; mode=block" in r.headers.get("x-xss-protection", "")
         assert "strict-origin-when-cross-origin" in r.headers.get("referrer-policy", "")
+
+
+class TestProductionHardeningAndDeployment:
+    def test_health_readiness_endpoint(self, client):
+        r = client.get("/api/health/ready")
+        assert r.status_code == 200
+        assert r.json() == {"status": "ready", "database": "connected"}
+
+    def test_production_rejects_default_or_weak_jwt_secret(self, monkeypatch):
+        from app.core.security import validate_production_security
+        monkeypatch.setenv("ENVIRONMENT", "production")
+        monkeypatch.setenv("JWT_SECRET", "confidex-enterprise-soc-token-key-2026")
+        with pytest.raises(RuntimeError, match="JWT_SECRET"):
+            validate_production_security(["https://frontend.example"], "postgresql://u:p@host/db")
+
+        monkeypatch.setenv("JWT_SECRET", "short-key")
+        with pytest.raises(RuntimeError, match="JWT_SECRET"):
+            validate_production_security(["https://frontend.example"], "postgresql://u:p@host/db")
+
+    def test_production_rejects_wildcard_or_empty_cors(self, monkeypatch):
+        from app.core.security import validate_production_security
+        monkeypatch.setenv("ENVIRONMENT", "production")
+        monkeypatch.setenv("JWT_SECRET", "x" * 48)
+        with pytest.raises(RuntimeError, match="CORS_ORIGINS"):
+            validate_production_security(["*"], "postgresql://u:p@host/db")
+        with pytest.raises(RuntimeError, match="CORS_ORIGINS"):
+            validate_production_security([], "postgresql://u:p@host/db")
+
+    def test_production_passes_valid_config(self, monkeypatch):
+        from app.core.security import validate_production_security
+        monkeypatch.setenv("ENVIRONMENT", "production")
+        monkeypatch.setenv("JWT_SECRET", "prod-9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
+        validate_production_security(["https://soc-frontend.example"], "postgresql://u:p@host/db")
+
+    def test_demo_accounts_blocked_in_production_login(self, client, monkeypatch):
+        monkeypatch.setenv("ENVIRONMENT", "production")
+        monkeypatch.setenv("JWT_SECRET", "prod-9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
+
+        r = client.post("/api/auth/login", json={
+            "email": "admin@confidex.soc",
+            "password": "Admin@123",
+        })
+        assert r.status_code == 403
+        assert "disabled in production" in r.json()["detail"]
+
+        r2 = client.post("/api/auth/register", json={
+            "name": "Demo Attempt",
+            "email": "analyst@confidex.soc",
+            "password": "SomeStrongPassword123!",
+            "role": "SECURITY_ANALYST",
+        })
+        assert r2.status_code == 403
+
+    def test_demo_seed_refused_in_production(self, monkeypatch):
+        monkeypatch.setenv("ENVIRONMENT", "production")
+        with pytest.raises(RuntimeError, match="Refusing to seed demonstration accounts"):
+            seed_module.run(force=False)
+
+    def test_events_ingestion_requires_auth_or_agent_key(self, client, monkeypatch, admin_headers):
+        payload = {
+            "user_employee_id": "EMP101",
+            "device_id": "PC-001",
+            "event_type": "FILE_COPY",
+            "file_count": 1,
+            "bytes_transferred": 512,
+        }
+        # Unauthenticated must fail
+        r_unauth = client.post("/api/events", json=payload)
+        assert r_unauth.status_code == 401
+
+        # Authenticated Analyst/Admin succeeds
+        r_auth = client.post("/api/events", json=payload, headers=admin_headers)
+        assert r_auth.status_code == 200
+
+        # Valid X-Agent-Key succeeds when configured
+        monkeypatch.setenv("AGENT_INGEST_KEY", "agent-secret-telemetry-key-01")
+        r_agent = client.post("/api/events", json=payload, headers={"X-Agent-Key": "agent-secret-telemetry-key-01"})
+        assert r_agent.status_code == 200
+
+    def test_cors_preflight_allowed_origin(self, client):
+        r = client.options(
+            "/api/auth/login",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Authorization,Content-Type",
+            },
+        )
+        assert r.status_code == 200
+        assert r.headers.get("access-control-allow-origin") == "http://localhost:5173"

@@ -1,0 +1,49 @@
+# Render Blueprint for CONFIDEX Persistent API & Managed PostgreSQL
+# Stateful WebSocket streams require a persistent web service rather than serverless functions.
+services:
+  - type: web
+    name: confidex-api
+    runtime: python
+    rootDir: apps/api
+    plan: starter
+    buildCommand: pip install --no-cache-dir -r requirements.txt
+    startCommand: >-
+      python -m alembic upgrade head &&
+      python -m app.seed --production-bootstrap &&
+      uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    healthCheckPath: /api/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: APP_NAME
+        value: CONFIDEX API
+      - key: APP_VERSION
+        value: 1.0.0
+      - key: LOG_LEVEL
+        value: INFO
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "1440"
+      - key: RATE_LIMIT_LOGIN_MAX
+        value: "20"
+      - key: CORS_ORIGINS
+        sync: false  # Set to exact Vercel frontend origin, e.g. https://<your-frontend-domain>
+      - key: DATABASE_URL
+        fromDatabase:
+          name: confidex-db
+          property: connectionString
+      - key: DB_POOL_SIZE
+        value: "10"
+      - key: DB_MAX_OVERFLOW
+        value: "20"
+      - key: DB_POOL_TIMEOUT
+        value: "30"
+      - key: DB_POOL_RECYCLE
+        value: "1800"
+
+databases:
+  - name: confidex-db
+    databaseName: confidex
+    user: confidex
+    plan: basic-256mb

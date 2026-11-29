@@ -5,28 +5,45 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 from typing import Optional, Dict, List
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Depends, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from app.core.database import Base, engine, get_db
-from app.core.security import authenticate_ws_token
+from app.core.database import Base, engine, get_db, DATABASE_URL, check_db_connection
+from app.core.security import authenticate_ws_token, validate_production_security, is_production
 from app.core.ws_manager import manager
 from app.api.routes import router as api_router
 from app.models import models  # noqa: F401
 
+load_dotenv()
 
 # Configure logger
 logger = logging.getLogger("confidex.api")
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 
+APP_NAME = os.getenv("APP_NAME", "CONFIDEX API").strip() or "CONFIDEX API"
+APP_VERSION = os.getenv("APP_VERSION", "1.0.0").strip() or "1.0.0"
+
+_default_dev_cors = (
+    "http://localhost:5173,http://localhost:3000,http://localhost:8080,"
+    "http://127.0.0.1:5173,http://127.0.0.1:8080"
+)
+cors_env = os.getenv("CORS_ORIGINS", "" if is_production() else _default_dev_cors)
+origins = [o.strip().rstrip("/") for o in cors_env.split(",") if o.strip()]
+has_wildcard = "*" in origins
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Enforce mandatory security checks in production before serving traffic
+    validate_production_security(origins, DATABASE_URL)
+
     # Ensure database schema and indexes are initialized on startup
     Base.metadata.create_all(bind=engine)
-    logger.info("CONFIDEX database engine initialized.")
+    logger.info("CONFIDEX API initialized (env=%s, db_connected=%s).",
+                os.getenv("ENVIRONMENT", "development"), check_db_connection())
     yield
     # Dispose connection pools on shutdown
     engine.dispose()
@@ -34,22 +51,16 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="CONFIDEX API",
+    title=APP_NAME,
     description="Context-Aware Confidential Data Protection and Real-Time Data Exfiltration Alerting",
-    version="1.0.0",
+    version=APP_VERSION,
     lifespan=lifespan,
 )
 
-cors_env = os.getenv(
-    "CORS_ORIGINS",
-    "http://localhost:5173,http://localhost:3000,http://localhost:8080,http://127.0.0.1:5173,http://127.0.0.1:8080"
-)
-origins = [o.strip() for o in cors_env.split(",") if o.strip()]
-
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins if origins else ["*"],
-    allow_credentials=True,
+    allow_origins=origins,
+    allow_credentials=not has_wildcard,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -103,6 +114,16 @@ def health():
     return {"status": "ok", "service": "confidex-api"}
 
 
+@app.get("/api/health/ready")
+def readiness():
+    if not check_db_connection():
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "unavailable", "database": "disconnected"},
+        )
+    return {"status": "ready", "database": "connected"}
+
+
 app.include_router(api_router, prefix="/api")
 
 
@@ -121,7 +142,9 @@ async def security_events_ws(
     await manager.connect(websocket)
     try:
         while True:
-            await websocket.receive_text()  # Keep-alive heartbeat
+            msg = await websocket.receive_text()
+            if msg == "ping":
+                await websocket.send_text("pong")
     except WebSocketDisconnect:
         manager.disconnect(websocket)
     except Exception:

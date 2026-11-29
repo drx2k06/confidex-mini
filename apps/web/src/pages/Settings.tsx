@@ -14,7 +14,7 @@ import {
 import { API_BASE, WS_BASE } from '../lib/api';
 
 export function SettingsPage() {
-  const [demoMode, setDemoMode] = useState(true);
+  const [demoMode, setDemoMode] = useState(import.meta.env.DEV);
   const [toast, setToast] = useState<string | null>(null);
 
   function handleSave() {
