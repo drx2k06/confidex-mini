@@ -102,7 +102,7 @@ Canonical variable names verified in [`apps/web/src/lib/api.ts`](apps/web/src/li
      python -m app.seed --production-bootstrap && \
      uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
      ```
-4. Once live, optionally provision your initial production administrator by setting `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (>= 12 chars), and `BOOTSTRAP_ADMIN_NAME` temporarily in Render env vars and restarting once (remove password env var afterward if desired).
+4. Once live, provision your initial production administrator by setting `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (>= 12 chars, non-demo), and `BOOTSTRAP_ADMIN_NAME` temporarily in Render env vars and restarting once. **Immediately remove `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` from host environment variables after initial administrator creation.**
 
 ### Option B: Docker Compose (Self-Hosted Preview / Local Container Stack)
 
@@ -190,7 +190,7 @@ curl -s -o /dev/null -w "%{http_code}\n" "$WEB_ORIGIN/incidents"
 - [ ] Merge reviewed changes to `main` (never force-push).
 - [ ] Provision managed PostgreSQL database and obtain `DATABASE_URL`.
 - [ ] Deploy backend (`apps/api`) on persistent host (`render.yaml` or Docker) with `ENVIRONMENT=production` and generated >= 32-char `JWT_SECRET`.
-- [ ] Run Alembic schema migration (`python -m alembic upgrade head`) and bootstrap non-demo policies/admin (`python -m app.seed --production-bootstrap`).
+- [ ] Run Alembic schema migration (`python -m alembic upgrade head`) and bootstrap non-demo policies/admin (`python -m app.seed --production-bootstrap`), then **immediately delete `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` from runtime environment variables**.
 - [ ] Deploy frontend (`apps/web`) on Vercel with `VITE_API_BASE` and `VITE_WS_BASE` pointing to the live HTTPS/WSS backend.
 - [ ] Set backend `CORS_ORIGINS` to the exact Vercel frontend origin URL (no trailing slash, no wildcard `*`), then trigger backend restart/reload.
 - [ ] Run all 6 smoke tests above against live endpoints and verify Live Monitoring displays `Connected` status in browser DevTools.
